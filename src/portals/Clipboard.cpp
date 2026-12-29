@@ -232,14 +232,13 @@ void CClipboardPortal::onSetSelection(sdbus::ObjectPath sessionHandle, std::unor
         } catch (std::exception& e) { fail("mime_types must be an array of strings"); }
     }
 
-    // Replace the previous source: destroying it first means it is never cancelled.
-    if (PSESSION->source) {
-        PSESSION->source->destroy();
-        PSESSION->source.reset();
-    }
-    closePendingWrites(*PSESSION);
+    const auto OLD_SOURCE = std::move(PSESSION->source);
 
     if (mimeTypes.empty()) {
+        if (OLD_SOURCE)
+            OLD_SOURCE->destroy();
+        closePendingWrites(*PSESSION);
+
         // Nothing to offer: give up the selection if it's ours.
         if (m_owner == sessionHandle) {
             m_dataControl->setSelection(nullptr);
@@ -259,6 +258,13 @@ void CClipboardPortal::onSetSelection(sdbus::ObjectPath sessionHandle, std::unor
     m_owner          = sessionHandle;
 
     m_dataControl->setSelection(SOURCE.get());
+
+    // Destroy the previous source only after atomically replacing the selection,
+    // so the compositor does not emit an intermediate selection(nullptr) that clears m_owner.
+    if (OLD_SOURCE)
+        OLD_SOURCE->destroy();
+    closePendingWrites(*PSESSION);
+
     flushWayland();
 }
 
@@ -302,6 +308,9 @@ void CClipboardPortal::onSelectionWriteDone(sdbus::ObjectPath sessionHandle, uin
 
 sdbus::UnixFd CClipboardPortal::onSelectionRead(sdbus::ObjectPath sessionHandle, std::string mimeType) {
     requireClipboard(sessionHandle);
+
+    if (m_owner == sessionHandle)
+        fail("Session already owns the selection");
 
     if (!m_selection)
         fail("The clipboard is empty");
